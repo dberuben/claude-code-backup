@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 - **Selective backup**: `claude-backup --only <cat[,cat…]>` backs up just the
   chosen categories (same names as `claude-restore --only`). The archive is
@@ -23,6 +25,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 - The `claude-md` category now covers every top-level `~/.claude/*.md` (a global
   `CLAUDE.md` usually `@`-imports sibling files), not just `CLAUDE.md`.
+- Restore checks every planned step before copying: the source must be inside
+  the extracted archive and the destination inside `~` or the current project.
+  Names matched by a category pattern that contain `|` or a control character
+  are skipped with a warning (see `docs/restore-safety.md`).
 
 ## [0.2.0] - 2026-06-14
 
@@ -100,7 +106,8 @@ First release.
 - Documentation: architecture, restore safety, banner, plugin; plus
   `SECURITY.md`, `CONTRIBUTING.md`.
 
-[Unreleased]: https://github.com/dberuben/claude-code-backup/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/dberuben/claude-code-backup/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/dberuben/claude-code-backup/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/dberuben/claude-code-backup/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/dberuben/claude-code-backup/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/dberuben/claude-code-backup/releases/tag/v0.1.0
