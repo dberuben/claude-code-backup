@@ -46,14 +46,16 @@ claude-backup doctor
 
 ```bash
 claude-backup                      # back up → ~/Backups/claude-code
+claude-backup --interactive        # tick what to back up in a checklist
 claude-backup --dry-run            # preview only, writes nothing
 claude-backup list                 # list existing backups
 claude-backup verify               # check the latest archive (gzip + checksum)
 claude-restore                     # restore the latest backup (asks first)
 ```
 
-Handy flags: `--no-history` (skip the large `projects/` history), `--full`
-(everything), `--no-project`, `--dest <dir>`, `--strict-secrets`, `--json`.
+Handy flags: `--interactive` or `--only <categories>` (choose what goes in),
+`--no-history` (skip the large `projects/` history), `--full` (everything),
+`--no-project`, `--dest <dir>`, `--strict-secrets`, `--json`.
 Full reference: `claude-backup --help`.
 
 Every backup writes a `<archive>.sha256` sidecar; `claude-backup verify`
@@ -84,15 +86,50 @@ claude-backup unschedule
 Pass options to each scheduled run after `--`, e.g.
 `schedule --daily -- --no-history --remote 'cmd:rclone copy {} d:/'`.
 
-### Restore a subset
+### Back up or restore a subset
+
+Tick what you want in a checklist:
 
 ```bash
+claude-backup --interactive                    # or -i
+```
+
+```text
+==> What do you want to back up?
+    up/down: move   space: tick   a: all/none   enter: back up   q: cancel
+    [ ] settings   settings.json and ~/.claude.json
+    [ ] agents     your custom agents
+    [ ] commands   your slash commands
+    [ ] hooks      your hook scripts
+  > [x] skills     your skills
+    [ ] mcp        MCP servers (~/.claude.json, .mcp.json)
+    [ ] claude-md  CLAUDE.md and the files it imports
+    [x] memory     what Claude remembers, per project
+    [ ] history    past conversations (can be several GB)
+    [x] plugins    the list of installed plugins
+```
+
+Entries marked `(none found)` have nothing to save on this machine. Ticking
+every box makes a complete backup. Cancel with `q`, `Esc` or `Ctrl-C`.
+
+The checklist needs a terminal. In a script or a scheduled backup, name the
+categories with `--only` and a comma-separated list. It works for restore too:
+
+```bash
+claude-backup --only skills,plugins,memory     # back up just those
+claude-backup --only settings,mcp --dry-run    # preview first, writes nothing
 claude-restore --list-contents                 # what's inside an archive
 claude-restore --only agents,commands          # restore just those
 claude-restore --only settings --home-only
 ```
 
-Categories: `settings agents commands hooks skills mcp claude-md history plugins`.
+Categories: `settings agents commands hooks skills mcp claude-md memory history plugins`.
+`memory` is the per-project memory (`~/.claude/projects/*/memory`); `claude-md`
+is `CLAUDE.md` plus the other top-level `~/.claude/*.md` files it imports.
+
+A selective backup is named `…_partial.tar.gz` so `claude-backup list` shows it
+is not a complete one. It restores like any other archive: its files are merged
+in, nothing else is touched.
 
 By default a backup includes your config **and** conversation history, but
 **prunes** big regenerable data (plugin code, caches, venvs). Plugin *code* is

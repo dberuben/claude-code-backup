@@ -11,7 +11,8 @@ _claude_backup() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
   local subcommands="list verify push schedule unschedule doctor banner"
-  local opts="--dest --include-project --no-project --no-history --full --include-env \
+  local cats="settings agents commands hooks skills mcp claude-md memory history plugins"
+  local opts="--dest --include-project --no-project --no-history --only --interactive --full --include-env \
     --strict-secrets --remote --from --dry-run --json --quiet --help --version"
 
   # Complete a directory after --dest, a file after --from.
@@ -21,6 +22,10 @@ _claude_backup() {
   fi
   if [ "$prev" = "--from" ]; then
     COMPREPLY=( $(compgen -f -- "$cur") )
+    return 0
+  fi
+  if [ "$prev" = "--only" ]; then
+    COMPREPLY=( $(compgen -W "$cats" -- "$cur") )
     return 0
   fi
 
@@ -38,7 +43,7 @@ _claude_restore() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   local opts="--from --list --list-contents --only --dry-run --force --home-only --project-only \
     --backup-existing --no-backup-existing --dest --json --help --version"
-  local cats="settings agents commands hooks skills mcp claude-md history plugins"
+  local cats="settings agents commands hooks skills mcp claude-md memory history plugins"
   if [ "$prev" = "--from" ]; then
     COMPREPLY=( $(compgen -f -- "$cur") )
     return 0

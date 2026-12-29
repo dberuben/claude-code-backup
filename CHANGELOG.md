@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Selective backup**: `claude-backup --only <cat[,cat…]>` backs up just the
+  chosen categories (same names as `claude-restore --only`). The archive is
+  named `…_partial.tar.gz` and its manifest records the `categories:` line.
+  `--only` refuses `--no-history` / `--include-env` rather than silently
+  dropping data.
+- **Interactive checklist**: `claude-backup --interactive` (`-i`) lists the
+  categories and lets you tick them (arrow keys or `j`/`k`, space, `a` for
+  all/none, Enter to back up, `q`/`Esc`/`Ctrl-C` to cancel). Ticking every box
+  makes a complete backup. It needs a terminal; scripts keep using `--only`.
+- New `memory` category (`~/.claude/projects/*/memory`) for backup and restore.
+- Plugin: `/backup only=<a,b>` and `/backup pick` (Claude asks which categories
+  you want, since a slash command has no terminal for the checklist).
+
+### Changed
+- The `claude-md` category now covers every top-level `~/.claude/*.md` (a global
+  `CLAUDE.md` usually `@`-imports sibling files), not just `CLAUDE.md`.
+
 ## [0.2.0] - 2026-06-14
 
 ### Added

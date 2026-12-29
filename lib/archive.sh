@@ -99,10 +99,118 @@ _plan_add() {
   fi
 }
 
+# ccb_pick_categories - interactive checklist to choose what to back up. Sets
+# CCB_PICKED to the chosen categories, comma-separated (empty when nothing is
+# ticked). Returns 1 when cancelled. Call it in the main shell, NOT in $(…): it
+# owns the terminal state for the duration of the menu.
+#
+# Echo is switched off for the whole menu, not only inside each `read -s`,
+# otherwise a held-down arrow key prints ^[[B between two reads. The menu itself
+# runs in a child ($(…)) so that Ctrl-C kills it at once; this parent then puts
+# the terminal back from its trap. Doing both in one process does not work on
+# bash 3.2 (macOS): it neither restores the terminal when `read -s` is killed,
+# nor runs a trap before the next key press.
+CCB_PICKED=""
+CCB_TTY_STATE=""
+ccb_pick_categories() {
+  local rc=0
+  CCB_PICKED=""; CCB_TTY_STATE=""
+  [ -t 0 ] && CCB_TTY_STATE="$(stty -g 2>/dev/null || true)"
+  if [ -n "$CCB_TTY_STATE" ]; then   # only touch the terminal if we can restore it
+    trap 'stty "$CCB_TTY_STATE" 2>/dev/null; exit 130' INT TERM
+    stty -echo 2>/dev/null || true
+  fi
+  CCB_PICKED="$(_ccb_pick_menu)" || rc=1
+  if [ -n "$CCB_TTY_STATE" ]; then
+    stty "$CCB_TTY_STATE" 2>/dev/null || true
+    trap - INT TERM
+  fi
+  return "$rc"
+}
+
+# _ccb_pick_menu - the menu loop. Draws on stderr, reads keys from stdin, prints
+# the chosen categories on stdout. Returns 1 when cancelled (q, Esc, or EOF).
+# It only needs a key stream, which lets the test suite drive it from a pipe.
+# ponytail: redraws the whole list on every key and leaves the cursor visible —
+# 10 short lines with no fork per frame; hide the cursor if it ever flickers.
+_ccb_pick_menu() {
+  local cats=() desc=() sel=() c i n cur=0 key rest mark ptr out="" rc=0
+  for c in $CCB_CATEGORIES; do
+    cats+=("$c"); sel+=(0)
+    if [ -n "$(ccb_category_entries "$c" "$HOME" "$PWD")" ]; then desc+=("$(ccb_category_desc "$c")")
+    else desc+=("$(ccb_category_desc "$c")  (none found)"); fi
+  done
+  n="${#cats[@]}"
+  printf '%s==>%s What do you want to back up?\n' "$C_BLUE$C_BOLD" "$C_RESET" >&2
+  printf '%s    up/down: move   space: tick   a: all/none   enter: back up   q: cancel%s\n' "$C_DIM" "$C_RESET" >&2
+  while :; do
+    for ((i = 0; i < n; i++)); do
+      if [ "${sel[$i]}" = "1" ]; then mark="${C_GREEN}[x]${C_RESET}"; else mark="[ ]"; fi
+      if [ "$i" = "$cur" ]; then ptr="${C_CYAN}>${C_RESET}"; else ptr=" "; fi
+      printf '\r\033[K  %s %s %-10s %s%s%s\n' "$ptr" "$mark" "${cats[$i]}" "$C_DIM" "${desc[$i]}" "$C_RESET" >&2
+    done
+    IFS= read -rsn1 key || { rc=1; break; }
+    if [ "$key" = $'\033' ]; then
+      # Arrow keys arrive as ESC [ A/B (or ESC O A/B); a bare Esc cancels.
+      rest=""; IFS= read -rsn2 -t 1 rest || true
+      case "$rest" in
+        '[A'|'OA') key=k ;;
+        '[B'|'OB') key=j ;;
+        '')        key=q ;;
+      esac
+    fi
+    case "$key" in
+      k) cur=$(( (cur + n - 1) % n )) ;;
+      j) cur=$(( (cur + 1) % n )) ;;
+      ' ') sel[$cur]=$(( 1 - ${sel[$cur]} )) ;;
+      a) case " ${sel[*]} " in *" 0 "*) c=1 ;; *) c=0 ;; esac
+         for ((i = 0; i < n; i++)); do sel[$i]="$c"; done ;;
+      '') break ;;   # Enter
+      q|Q) rc=1; break ;;
+    esac
+    printf '\033[%dA' "$n" >&2   # back to the first row for the redraw
+  done
+  [ "$rc" = "0" ] || return 1
+  for ((i = 0; i < n; i++)); do
+    if [ "${sel[$i]}" = "1" ]; then out="${out:+$out,}${cats[$i]}"; fi
+  done
+  printf '%s\n' "$out"
+}
+
 # build_plan - populate CCB_PLAN_FILES / CCB_SKIPPED from the current options.
 build_plan() {
   CCB_PLAN_FILES=()
   CCB_SKIPPED=()
+
+  # --- Selective backup (--only <categories>) -------------------------------
+  if [ -n "${OPT_ONLY:-}" ]; then
+    local cats cat src rel found cand=() i j ri rj keep
+    cats="$(ccb_parse_only "$OPT_ONLY")" || exit 1
+    for cat in $cats; do
+      found=0
+      while IFS='|' read -r src rel; do
+        case "$rel" in project/*) [ "${OPT_INCLUDE_PROJECT:-1}" = "1" ] || continue ;; esac
+        found=1; cand+=("$src|$rel")
+      done < <(ccb_category_entries "$cat" "$HOME" "$PWD")
+      if [ "$found" = "0" ]; then CCB_SKIPPED+=("$cat (nothing found)"); fi
+    done
+    [ "${#cand[@]}" -gt 0 ] || return 0
+    # Keep each path once, and never a path nested under another planned one
+    # (memory sits inside history; settings and mcp share ~/.claude.json).
+    # This is a safety guard, not tidiness: build_stage would otherwise `ln -s`
+    # THROUGH the already-staged parent symlink, into the user's real directory.
+    for i in "${!cand[@]}"; do
+      ri="${cand[$i]#*|}"; keep=1
+      for j in "${!cand[@]}"; do
+        [ "$i" = "$j" ] && continue
+        rj="${cand[$j]#*|}"
+        case "$ri" in "$rj"/*) keep=0; break ;; esac
+        if [ "$ri" = "$rj" ] && [ "$j" -lt "$i" ]; then keep=0; break; fi
+      done
+      if [ "$keep" = "1" ]; then CCB_PLAN_FILES+=("${cand[$i]}"); fi
+    done
+    return 0
+  fi
 
   # --- Global (home) config -------------------------------------------------
   _plan_add "$HOME/.claude"      "home/.claude"
@@ -162,6 +270,7 @@ write_manifest() {
     printf 'git_repository:      %s\n' "${git_root:-not in a git repo}"
     printf 'git_branch:          %s\n' "${git_branch:-n/a}"
     printf 'working_directory:   %s\n' "$PWD"
+    printf 'categories:          %s\n' "${OPT_ONLY:-all}"
     printf '\nincluded_files:\n'
     for entry in "${CCB_PLAN_FILES[@]}"; do
       printf '  - %s\n' "${entry##*|}"
@@ -202,8 +311,10 @@ do_backup() {
 
   # Fail clearly (not with an "unbound variable") when there is nothing to back
   # up; also keeps every "${CCB_PLAN_FILES[@]}" loop below non-empty on bash 3.2.
-  [ "${#CCB_PLAN_FILES[@]}" -gt 0 ] || \
+  if [ "${#CCB_PLAN_FILES[@]}" -eq 0 ]; then
+    [ -z "${OPT_ONLY:-}" ] || die "nothing to back up for --only $OPT_ONLY (none of these exist here)"
     die "nothing to back up: no Claude config found (~/.claude, ~/.claude.json, or project files)"
+  fi
 
   # --- Secret scan ----------------------------------------------------------
   local secret_hits="" warnings=""
@@ -260,7 +371,8 @@ do_backup() {
   local stamp host archive
   stamp="$(local_timestamp)"
   host="$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo host)"
-  archive="$backup_dir/claude-code-backup-${stamp}_${host}.tar.gz"
+  # A selective backup is tagged in its name so `list` shows it is not complete.
+  archive="$backup_dir/claude-code-backup-${stamp}_${host}${OPT_ONLY:+_partial}.tar.gz"
 
   # Mark the archive as "in progress" so an interruption/failure deletes the
   # partial file instead of leaving a corrupt backup behind.
@@ -299,6 +411,7 @@ do_backup() {
   else
     log_ok "Backup created: $archive ($(human_size "$(file_size "$archive")"))"
     [ -n "$sum" ] && log_info "  checksum: $archive.sha256"
+    [ -n "${OPT_ONLY:-}" ] && log_info "  partial backup: only $OPT_ONLY"
     [ "${#excludes[@]}" -gt 0 ] && \
       log_info "  pruned large/ephemeral dirs (caches, plugin code, venvs…); use --full to keep them"
     printf '%s\n' "$archive"

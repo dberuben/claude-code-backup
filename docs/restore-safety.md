@@ -50,6 +50,20 @@ order in which `claude-restore` enforces them (see `lib/restore.sh`).
 - `--home-only` restores only `~/.claude` and `~/.claude.json`.
 - `--project-only` restores only the current project's files.
 - The two are mutually exclusive.
+- `--only <cat[,cat…]>` restores only the named categories (`settings agents
+  commands hooks skills mcp claude-md memory history plugins`). It combines
+  with the two flags above. `--list-contents` shows what an archive holds.
+
+## Partial archives
+
+A backup made with `claude-backup --only …` or `--interactive` is named
+`…_partial.tar.gz` and holds only the chosen categories. Restoring it goes
+through the same steps as any other archive, and because restore **merges**,
+what the archive does not contain is left as it is on disk.
+
+Keep in mind that `claude-restore` without `--from` takes the most recent
+archive, partial or not. Check with `claude-backup list`, and pass
+`--from <archive>` when you want a complete one.
 
 ## Cross-platform restores
 

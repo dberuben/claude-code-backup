@@ -19,6 +19,8 @@ _claude-backup() {
     '--include-project[Include project config]'
     '--no-project[Exclude project config]'
     '--no-history[Exclude projects/ (history)]'
+    '--interactive[Tick the categories in a checklist]'
+    '--only[Back up only these categories]:categories:(settings agents commands hooks skills mcp claude-md memory history plugins)'
     '--full[Include everything (no pruning)]'
     '--include-env[Include .env.claude/.envrc]'
     '--strict-secrets[Abort if secrets detected]'
@@ -46,7 +48,7 @@ _claude-restore() {
     '--from[Restore from archive]:archive:_files' \
     '--list[List available backups]' \
     '--list-contents[Show categories in an archive]' \
-    '--only[Restore only these categories]:categories:(settings agents commands hooks skills mcp claude-md history plugins)' \
+    '--only[Restore only these categories]:categories:(settings agents commands hooks skills mcp claude-md memory history plugins)' \
     '--dry-run[Show restore plan only]' \
     '--force[Do not ask confirmation]' \
     '--home-only[Restore only global config]' \
