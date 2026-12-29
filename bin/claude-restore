@@ -57,7 +57,7 @@ OPTIONS:
   --version             Show version
 
 CATEGORIES (for --only):
-  settings agents commands hooks skills mcp claude-md history plugins
+  settings agents commands hooks skills mcp claude-md memory history plugins
   e.g.  claude-restore --only agents,commands
         claude-restore --only settings --home-only
   Note: home-level `settings` and `mcp` both live in ~/.claude.json, so

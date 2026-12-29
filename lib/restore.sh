@@ -70,16 +70,19 @@ do_list() {
 }
 
 # ---------------------------------------------------------------------------
-# Selective restore: categories
+# Selective backup/restore: categories
 # ---------------------------------------------------------------------------
-# The categories a user can pass to `--only`. Kept here so help/listing and the
-# planner share one source of truth.
-CCB_CATEGORIES="settings agents commands hooks skills mcp claude-md history plugins"
+# The categories a user can pass to `--only` (claude-backup AND claude-restore).
+# Kept here so help/listing and both planners share one source of truth.
+CCB_CATEGORIES="settings agents commands hooks skills mcp claude-md memory history plugins"
 
 # ccb_category_relpaths <category> - print the archive-relative paths that make
 # up a category (one per line). Returns non-zero for an unknown category.
+# A path may contain ONE `*` (expanded by ccb_category_entries).
 # Note: home-level `settings` and `mcp` both map to ~/.claude.json, which is a
 # single file holding both — restoring either reverts the whole file.
+# `memory` (per-project auto-memory) lives inside `history`'s tree; asking for
+# both is fine, the backup planner drops the nested duplicate.
 ccb_category_relpaths() {
   case "$1" in
     settings)  printf '%s\n' home/.claude/settings.json home/.claude/settings.local.json \
@@ -90,11 +93,80 @@ ccb_category_relpaths() {
     hooks)     printf '%s\n' home/.claude/hooks    project/.claude/hooks ;;
     skills)    printf '%s\n' home/.claude/skills   project/.claude/skills ;;
     mcp)       printf '%s\n' home/.claude.json     project/.mcp.json ;;
-    claude-md|claudemd) printf '%s\n' home/.claude/CLAUDE.md project/CLAUDE.md project/CLAUDE.local.md ;;
+    # *.md, not just CLAUDE.md: a global CLAUDE.md usually @-imports sibling files.
+    claude-md|claudemd) printf '%s\n' 'home/.claude/*.md' project/CLAUDE.md project/CLAUDE.local.md ;;
+    memory)    printf '%s\n' 'home/.claude/projects/*/memory' ;;
     history)   printf '%s\n' home/.claude/projects ;;
     plugins)   printf '%s\n' home/.claude/plugins ;;
     *) return 1 ;;
   esac
+}
+
+# ccb_category_desc <category> - one-line label shown by the interactive picker.
+ccb_category_desc() {
+  case "$1" in
+    settings)  printf 'settings.json and ~/.claude.json' ;;
+    agents)    printf 'your custom agents' ;;
+    commands)  printf 'your slash commands' ;;
+    hooks)     printf 'your hook scripts' ;;
+    skills)    printf 'your skills' ;;
+    mcp)       printf 'MCP servers (~/.claude.json, .mcp.json)' ;;
+    claude-md) printf 'CLAUDE.md and the files it imports' ;;
+    memory)    printf 'what Claude remembers, per project' ;;
+    history)   printf 'past conversations (can be several GB)' ;;
+    plugins)   printf 'the list of installed plugins' ;;
+  esac
+}
+
+# ccb_parse_only <cat[,cat…]> - print the normalized category names, one per
+# line. Dies on an unknown name, so a typo fails before any work. Call it in a
+# command substitution and check its status: cats="$(ccb_parse_only "$x")" || exit 1
+ccb_parse_only() {
+  local IFS=',' cat
+  set -f
+  for cat in $1; do
+    cat="$(printf '%s' "$cat" | tr 'A-Z' 'a-z' | tr -d ' ')"
+    [ -n "$cat" ] || continue
+    ccb_category_relpaths "$cat" >/dev/null 2>&1 \
+      || die "unknown category: $cat (known: $CCB_CATEGORIES)"
+    printf '%s\n' "$cat"
+  done
+  set +f
+}
+
+# ccb_category_entries <category> <home-root> <project-root> - print
+# "source|archive-relpath" for every path of the category that EXISTS, looking
+# home/… up under <home-root> and project/… under <project-root>. Backup passes
+# $HOME and $PWD; restore passes the extracted archive's home/ and project/.
+#
+# SECURITY: a name matched by `*` is NOT trusted — on restore it comes from the
+# archive. The result is a "source|relpath" line, so a name holding `|` or a
+# newline would be read back as different fields: a directory called `A|home`
+# made `--only memory` copy its sibling `A` to ./home/memory, outside ~/.claude.
+# Such names are skipped (with a warning), never emitted.
+ccb_category_entries() {
+  local rel root sub src
+  while IFS= read -r rel; do
+    case "$rel" in
+      home/*)    root="$2"; sub="${rel#home/}" ;;
+      project/*) root="$3"; sub="${rel#project/}" ;;
+      *) continue ;;
+    esac
+    case "$sub" in
+      *\**) # Quoted prefix/suffix around a bare `*`: safe with spaces in $root.
+            for src in "$root/${sub%%\**}"*"${sub#*\*}"; do
+              [ -e "$src" ] || continue
+              case "${src#"$root"/}" in
+                *'|'*|*[[:cntrl:]]*)
+                  log_warn "skipped an entry of $rel: its name contains '|' or a control character"
+                  continue ;;
+              esac
+              printf '%s|%s/%s\n' "$src" "${rel%%/*}" "${src#"$root"/}"
+            done ;;
+      *)    if [ -e "$root/$sub" ]; then printf '%s|%s\n' "$root/$sub" "$rel"; fi ;;
+    esac
+  done < <(ccb_category_relpaths "$1")
+  return 0
 }
 
 # do_list_contents - implement `claude-restore --list-contents`. Show which
@@ -119,6 +191,7 @@ do_list_contents() {
       # Anchor on a path-component boundary so e.g. "agents-archive/" does not
       # count as the "agents" category. Escape the dots in rel for ERE.
       relre="${rel//./\\.}"
+      relre="${relre//\*/[^/]*}"   # category glob → one path component
       printf '%s\n' "$listing" | grep -Eq "^(\./)?${relre}"'(/|$)' \
         && present="$present $rel"
     done < <(ccb_category_relpaths "$cat")
@@ -335,32 +408,20 @@ do_restore() {
   local plan=()  # "src|dest"
   if [ -n "${OPT_ONLY:-}" ]; then
     # --- Selective restore by category -------------------------------------
-    local cats=() cat rel dest seen=" "
-    local IFS_save="$IFS"; IFS=','; set -f
-    # shellcheck disable=SC2206
-    cats=($OPT_ONLY); set +f; IFS="$IFS_save"
-    # Validate every category up front so a typo fails before any work.
-    for cat in "${cats[@]}"; do
-      cat="$(printf '%s' "$cat" | tr 'A-Z' 'a-z' | tr -d ' ')"
-      [ -n "$cat" ] || continue
-      ccb_category_relpaths "$cat" >/dev/null 2>&1 \
-        || die "unknown category: $cat (known: $CCB_CATEGORIES)"
-    done
-    for cat in "${cats[@]}"; do
-      cat="$(printf '%s' "$cat" | tr 'A-Z' 'a-z' | tr -d ' ')"
-      [ -n "$cat" ] || continue
-      while IFS= read -r rel; do
-        [ -n "$rel" ] || continue
+    local cats cat src rel dest seen=" "
+    # Validates every category up front so a typo fails before any work.
+    cats="$(ccb_parse_only "$OPT_ONLY")" || exit 1
+    for cat in $cats; do
+      while IFS='|' read -r src rel; do
         case "$rel" in
           home/*)    [ "$do_home" = "1" ]    || continue ;;
           project/*) [ "$do_project" = "1" ] || continue ;;
         esac
-        [ -e "$tmp/$rel" ] || continue
         case "$seen" in *" $rel "*) continue ;; esac
         seen="$seen$rel "
         dest="$(ccb_relpath_to_dest "$rel")"
-        [ -n "$dest" ] && plan+=("$tmp/$rel|$dest")
-      done < <(ccb_category_relpaths "$cat")
+        [ -n "$dest" ] && plan+=("$src|$dest")
+      done < <(ccb_category_entries "$cat" "$tmp/home" "$tmp/project")
     done
   else
     # --- Coarse restore (whole home / project trees) -----------------------
@@ -378,8 +439,19 @@ do_restore() {
 
   [ "${#plan[@]}" -gt 0 ] || die "nothing to restore for the selected scope"
 
-  # --- Show the plan --------------------------------------------------------
+  # A plan entry is "src|dest" and is split on `|` below. Refuse anything that
+  # would not split back into a source inside the extracted archive and an
+  # absolute destination: that is the difference between restoring into
+  # ~/.claude and writing wherever a crafted name points.
   local entry src dest
+  for entry in "${plan[@]}"; do
+    src="${entry%%|*}"; dest="${entry##*|}"
+    case "$entry" in *'|'*'|'*) die "refusing to restore: a path contains '|'" ;; esac
+    case "$src"  in "$tmp"/*) ;; *) die "refusing to restore: source outside the archive" ;; esac
+    case "$dest" in "$HOME"/*|"$PWD"/*) ;; *) die "refusing to restore: destination outside ~ and the project" ;; esac
+  done
+
+  # --- Show the plan --------------------------------------------------------
   if [ "$CCB_JSON" = "1" ] && [ "${OPT_DRY_RUN:-0}" = "1" ]; then
     emit_restore_plan_json "$archive" "${plan[@]}"
     _cleanup_restore; trap - EXIT

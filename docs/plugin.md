@@ -52,7 +52,7 @@ tell you to run `install.sh`.
 
 ## Commands
 
-### `/backup [dry-run] [no-project] [no-history] [full] [strict-secrets] [include-env]`
+### `/backup [dry-run] [pick] [only=…] [no-project] [no-history] [full] [strict-secrets] [include-env]`
 
 Maps keywords to CLI flags and runs `claude-backup`:
 
@@ -64,8 +64,14 @@ Maps keywords to CLI flags and runs `claude-backup`:
 | `full` | `--full` |
 | `strict-secrets` | `--strict-secrets` |
 | `include-env` | `--include-env` |
+| `only=<a,b,…>` | `--only <a,b,…>` (categories: see `claude-backup --help`) |
+| `pick` | Claude asks which categories you want, then runs `--only` with your answer |
 
-Examples: `/backup`, `/backup dry-run`, `/backup no-history`,
+`pick` replaces `claude-backup --interactive` here: the checklist needs a real
+terminal, which a slash command does not have.
+
+Examples: `/backup`, `/backup dry-run`, `/backup pick`,
+`/backup only=skills,plugins,memory`, `/backup no-history`,
 `/backup dry-run strict-secrets`.
 
 ### `/restore [dry-run] [home-only] [project-only]`

@@ -35,9 +35,16 @@ bin/claude-backup          bin/claude-restore        bin/claude-backup-banner
 - **`lib/security.sh`** is the heuristic secret scanner. It never prints secret
   values — only file paths and which pattern matched.
 - **`lib/archive.sh`** builds the backup *plan*, stages files, writes the
-  manifest, and creates the tarball. Entry point: `do_backup`.
+  manifest, and creates the tarball. Entry point: `do_backup`. It also holds
+  the interactive checklist (`ccb_pick_categories`).
 - **`lib/restore.sh`** lists backups and performs the safety-checked restore.
   Entry points: `do_list`, `do_restore`. See [restore-safety.md](restore-safety.md).
+  It also owns the **category table** (`CCB_CATEGORIES`,
+  `ccb_category_relpaths`) shared by `claude-backup --only` and
+  `claude-restore --only`, so both sides agree on what `skills` or `memory` mean.
+- **`lib/verify.sh`** checks an archive (gzip stream, checksum, path safety).
+- **`lib/remote.sh`** pushes a finished archive through a user command.
+- **`lib/schedule.sh`** installs the recurring backup (launchd / systemd / cron).
 - **`lib/banner.sh`** renders the status line. Entry point: `render_banner`.
 
 ## How a binary finds its libraries
@@ -68,7 +75,8 @@ project/CLAUDE.md
 project/CLAUDE.local.md
 ```
 
-Filename: `claude-code-backup-YYYY-MM-DD_HH-MM-SS_HOSTNAME.tar.gz`.
+Filename: `claude-code-backup-YYYY-MM-DD_HH-MM-SS_HOSTNAME.tar.gz`
+(`…_HOSTNAME_partial.tar.gz` for a selective backup, see below).
 
 **Staging without copying.** A real `~/.claude` can be multiple gigabytes, so
 the backup never copies data to a temp dir. Instead `build_stage` creates a
@@ -88,8 +96,51 @@ which prune at *any depth* in tar's single pass — no manual tree walk.
 restore knows which plugins/marketplaces to reinstall.
 
 The manifest records timestamps (UTC + local), host/user, platform, OS version,
-shell, Claude Code version (or `not found`), git repo/branch, and the
+shell, Claude Code version (or `not found`), git repo/branch, the `categories:`
+that were asked for (`all` for a complete backup), and the
 included/skipped/pruned/warning lists.
+
+## Selective backups (`--only`, `--interactive`)
+
+A category is a short name for a list of archive paths, defined once in
+`lib/restore.sh: ccb_category_relpaths`:
+
+| category | paths (under `home/` = `~`, `project/` = current directory) |
+|----------|--------------------------------------------------------------|
+| `settings` | `.claude/settings.json`, `.claude/settings.local.json`, `~/.claude.json` |
+| `agents`, `commands`, `hooks`, `skills` | `.claude/<name>/` (home and project) |
+| `mcp` | `~/.claude.json`, `project/.mcp.json` |
+| `claude-md` | `~/.claude/*.md`, `project/CLAUDE.md`, `project/CLAUDE.local.md` |
+| `memory` | `~/.claude/projects/*/memory/` |
+| `history` | `~/.claude/projects/` |
+| `plugins` | `~/.claude/plugins/` (pruned like any backup unless `--full`) |
+
+A path may contain one `*`; `ccb_category_entries` expands it and returns only
+what exists. Backup looks under `$HOME` / `$PWD`, restore under the extracted
+archive, so the same table drives both.
+
+With `--only`, `build_plan` stages each selected path instead of the whole
+`~/.claude`. Two rules keep that safe:
+
+- **No path twice, no path inside another.** `settings` and `mcp` share
+  `~/.claude.json`, and `memory` lives inside `history`. The planner keeps the
+  outermost path only. Without this, staging would create a symlink *through*
+  an already-staged parent symlink, that is, inside your real `~/.claude`.
+- **No silent gaps.** `--only` refuses `--no-history` (it would also drop
+  `memory`, which sits under `projects/`) and `--include-env` (env files are
+  not a category). An unknown category, or a selection that matches nothing,
+  stops before any archive is written.
+
+`--interactive` is the same thing with a checklist: it fills in the `--only`
+list. Ticking every box runs a normal complete backup, because a complete
+backup also keeps the files that belong to no category (key bindings, status
+line script, plans…).
+
+The checklist is plain Bash (`read -rsn1` plus a few cursor escapes). Echo is
+switched off for the whole menu so that a held-down arrow key leaves no `^[[B`
+on screen. The menu loop runs in a child process and the parent restores the
+terminal, including on `Ctrl-C`: bash 3.2 does not restore it by itself when
+`read -s` is killed.
 
 ## Design rules
 

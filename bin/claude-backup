@@ -59,6 +59,8 @@ OPTIONS (backup):
   --include-project    Include current project config (default: true)
   --no-project         Do not include project config
   --no-history         Exclude projects/ (conversation history; large)
+  --only <cat[,cat…]>  Back up only these categories (see CATEGORIES)
+  -i, --interactive    Tick the categories in a checklist (needs a terminal)
   --full               Include everything (no pruning of caches/plugins/etc.)
   --include-env        Include .env.claude and .envrc (may contain secrets)
   --strict-secrets     Abort if likely secrets are detected
@@ -72,6 +74,15 @@ OPTIONS (backup):
 OPTIONS (verify / push):
   --from <archive>     Operate on a specific archive (default: latest)
   --remote <spec>      Remote spec for `push` (see REMOTE)
+
+CATEGORIES (for --only):
+  settings agents commands hooks skills mcp claude-md memory history plugins
+  e.g.  claude-backup --interactive                     # tick them in a list
+        claude-backup --only skills,plugins,memory
+        claude-backup --only settings,mcp --dry-run     # preview first
+  `memory` is the per-project memory (~/.claude/projects/*/memory); `claude-md`
+  is CLAUDE.md plus the other top-level ~/.claude/*.md it imports. The archive
+  is named …_partial.tar.gz; restore it like any other (files are merged in).
 
 REMOTE:
   A remote is a user command, so any transport works with no extra dependency:
@@ -145,7 +156,7 @@ do_doctor() {
 # ---------------------------------------------------------------------------
 OPT_DEST=""; OPT_INCLUDE_PROJECT=1; OPT_INCLUDE_ENV=0
 OPT_STRICT=0; OPT_DRY_RUN=0; OPT_FULL=0; OPT_NO_HISTORY=0
-OPT_REMOTE=""; OPT_FROM=""
+OPT_REMOTE=""; OPT_FROM=""; OPT_ONLY=""; OPT_INTERACTIVE=0
 
 # Subcommand dispatch on the first argument.
 case "${1:-}" in
@@ -188,6 +199,9 @@ while [ $# -gt 0 ]; do
     --include-project) OPT_INCLUDE_PROJECT=1 ;;
     --no-project)      OPT_INCLUDE_PROJECT=0 ;;
     --no-history)      OPT_NO_HISTORY=1 ;;
+    --only)            [ -n "${2:-}" ] || die "--only needs a category list (known: $CCB_CATEGORIES)"
+                       OPT_ONLY="$2"; shift ;;
+    -i|--interactive)  OPT_INTERACTIVE=1 ;;
     --full)            OPT_FULL=1 ;;
     --include-env)     OPT_INCLUDE_ENV=1 ;;
     --strict-secrets)  OPT_STRICT=1 ;;
@@ -201,6 +215,28 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# With --only / --interactive the category list decides what goes in.
+# --no-history would also silently drop `memory` (it lives under projects/), and
+# env files are not a category, so refuse the mix instead of writing a backup
+# that misses data.
+if { [ -n "$OPT_ONLY" ] || [ "$OPT_INTERACTIVE" = "1" ]; } \
+   && { [ "$OPT_NO_HISTORY" = "1" ] || [ "$OPT_INCLUDE_ENV" = "1" ]; }; then
+  die "--only/--interactive cannot be combined with --no-history or --include-env (pick categories instead)"
+fi
+
+if [ "$OPT_INTERACTIVE" = "1" ]; then
+  [ -z "$OPT_ONLY" ] || die "--interactive and --only both choose the categories: use one of them"
+  { [ -t 0 ] && [ -t 2 ]; } || die "--interactive needs a terminal; in a script use --only <cat,…>"
+  ccb_pick_categories || { log_info "Backup cancelled."; exit 1; }
+  OPT_ONLY="$CCB_PICKED"
+  [ -n "$OPT_ONLY" ] || die "nothing ticked, no backup made"
+  # Every box ticked means "everything": a complete backup also keeps the files
+  # that belong to no category (keybindings, status line script, plans…).
+  if [ "$OPT_ONLY" = "${CCB_CATEGORIES// /,}" ]; then
+    OPT_ONLY=""; log_info "Everything ticked: making a complete backup."
+  fi
+fi
 
 # Fall back to the environment-configured remote when no --remote was given.
 OPT_REMOTE="${OPT_REMOTE:-${CLAUDE_BACKUP_REMOTE:-}}"

@@ -47,4 +47,29 @@ ASSERT_MSG="--dry-run with --only restores nothing"
 assert_nofile "$HOME/.claude/agents/a.md"
 teardown_sandbox
 
+# --- a crafted name cannot send a selective restore outside ~/.claude ------
+# `memory` expands projects/*/memory, so the matched names come from the
+# archive. A directory called "A|home" (or one holding a newline) used to be
+# read back as different fields and copied to ./home/memory.
+setup_sandbox
+st="$SANDBOX/stage"
+nl="$(printf 'N\nhome')"
+mkdir -p "$st/home/.claude/projects/A|home/memory" "$st/home/.claude/projects/A" \
+         "$st/home/.claude/projects/$nl/memory" "$st/home/.claude/projects/-ok/memory"
+printf 'PAYLOAD\n' > "$st/home/.claude/projects/A/payload.txt"
+printf 'm\n'       > "$st/home/.claude/projects/A|home/memory/MEMORY.md"
+printf 'm\n'       > "$st/home/.claude/projects/$nl/memory/MEMORY.md"
+printf 'OK\n'      > "$st/home/.claude/projects/-ok/memory/MEMORY.md"
+printf 'manifest\n' > "$st/manifest.txt"
+tar -czf "$SANDBOX/evil.tar.gz" -C "$st" .
+in_project "$BIN/claude-restore" --only memory --from "$SANDBOX/evil.tar.gz" \
+  --home-only --force --no-backup-existing >/dev/null 2>&1
+ASSERT_MSG="crafted '|' / newline names write nothing into the project dir"
+assert_false test -e "$PROJECT_DIR/home"
+ASSERT_MSG="crafted names write nothing next to ~/.claude"
+assert_false test -e "$HOME/memory"
+# the honest memory dir in the same archive is still restored
+assert_file "$HOME/.claude/projects/-ok/memory/MEMORY.md"
+teardown_sandbox
+
 finish
