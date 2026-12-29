@@ -54,6 +54,16 @@ order in which `claude-restore` enforces them (see `lib/restore.sh`).
   commands hooks skills mcp claude-md memory history plugins`). It combines
   with the two flags above. `--list-contents` shows what an archive holds.
 
+Two categories (`memory`, `claude-md`) are found by pattern, so the matched
+names come from the archive and are treated as untrusted:
+
+- a name containing `|` or a control character (newline included) is skipped
+  with a warning. Internally a restore step is a `source|destination` pair, and
+  such a name could otherwise be read back as a different destination;
+- before anything is copied, every step is checked again: the source must be
+  inside the extracted archive and the destination inside `~` or the current
+  project. If not, the restore stops without writing.
+
 ## Partial archives
 
 A backup made with `claude-backup --only …` or `--interactive` is named

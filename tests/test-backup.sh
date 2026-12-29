@@ -113,6 +113,22 @@ ASSERT_MSG="memory archived once, not twice"
 assert_true test "$(grep -c 'memory/MEMORY.md$' <<<"$contents")" = "1"
 teardown_sandbox
 
+# --- --only skips a name it cannot stage safely, and says so --------------
+setup_sandbox
+mkdir -p "$HOME/.claude/projects/A|B/memory" "$HOME/.claude/projects/-ok/memory"
+printf 'x\n'  > "$HOME/.claude/projects/A|B/memory/MEMORY.md"
+printf 'OK\n' > "$HOME/.claude/projects/-ok/memory/MEMORY.md"
+err="$(in_project "$BIN/claude-backup" --only memory 2>&1 >/dev/null)"
+ASSERT_MSG="a '|' in a matched name is reported, not silently dropped"
+assert_true grep -q "skipped an entry" <<<"$err"
+archive="$(find "$CLAUDE_BACKUP_DIR" -name 'claude-code-backup-*.tar.gz' | head -n1)"
+contents="$(tar -tzf "$archive" 2>/dev/null)"
+ASSERT_MSG="the other memory dirs are still backed up"
+assert_true grep -q 'projects/-ok/memory/MEMORY.md' <<<"$contents"
+ASSERT_MSG="nothing lands outside home/ and manifest.txt in the archive"
+assert_false grep -Ev '^(\./)?(home(/|$)|manifest\.txt$|$)' <<<"$contents"
+teardown_sandbox
+
 # --- --only rejects bad input instead of writing a wrong backup -----------
 setup_sandbox
 ASSERT_MSG="unknown category exits non-zero"

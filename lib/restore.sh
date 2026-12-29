@@ -138,6 +138,12 @@ ccb_parse_only() {
 # "source|archive-relpath" for every path of the category that EXISTS, looking
 # home/… up under <home-root> and project/… under <project-root>. Backup passes
 # $HOME and $PWD; restore passes the extracted archive's home/ and project/.
+#
+# SECURITY: a name matched by `*` is NOT trusted — on restore it comes from the
+# archive. The result is a "source|relpath" line, so a name holding `|` or a
+# newline would be read back as different fields: a directory called `A|home`
+# made `--only memory` copy its sibling `A` to ./home/memory, outside ~/.claude.
+# Such names are skipped (with a warning), never emitted.
 ccb_category_entries() {
   local rel root sub src
   while IFS= read -r rel; do
@@ -149,7 +155,13 @@ ccb_category_entries() {
     case "$sub" in
       *\**) # Quoted prefix/suffix around a bare `*`: safe with spaces in $root.
             for src in "$root/${sub%%\**}"*"${sub#*\*}"; do
-              if [ -e "$src" ]; then printf '%s|%s/%s\n' "$src" "${rel%%/*}" "${src#"$root"/}"; fi
+              [ -e "$src" ] || continue
+              case "${src#"$root"/}" in
+                *'|'*|*[[:cntrl:]]*)
+                  log_warn "skipped an entry of $rel: its name contains '|' or a control character"
+                  continue ;;
+              esac
+              printf '%s|%s/%s\n' "$src" "${rel%%/*}" "${src#"$root"/}"
             done ;;
       *)    if [ -e "$root/$sub" ]; then printf '%s|%s\n' "$root/$sub" "$rel"; fi ;;
     esac
@@ -427,8 +439,19 @@ do_restore() {
 
   [ "${#plan[@]}" -gt 0 ] || die "nothing to restore for the selected scope"
 
-  # --- Show the plan --------------------------------------------------------
+  # A plan entry is "src|dest" and is split on `|` below. Refuse anything that
+  # would not split back into a source inside the extracted archive and an
+  # absolute destination: that is the difference between restoring into
+  # ~/.claude and writing wherever a crafted name points.
   local entry src dest
+  for entry in "${plan[@]}"; do
+    src="${entry%%|*}"; dest="${entry##*|}"
+    case "$entry" in *'|'*'|'*) die "refusing to restore: a path contains '|'" ;; esac
+    case "$src"  in "$tmp"/*) ;; *) die "refusing to restore: source outside the archive" ;; esac
+    case "$dest" in "$HOME"/*|"$PWD"/*) ;; *) die "refusing to restore: destination outside ~ and the project" ;; esac
+  done
+
+  # --- Show the plan --------------------------------------------------------
   if [ "$CCB_JSON" = "1" ] && [ "${OPT_DRY_RUN:-0}" = "1" ]; then
     emit_restore_plan_json "$archive" "${plan[@]}"
     _cleanup_restore; trap - EXIT
